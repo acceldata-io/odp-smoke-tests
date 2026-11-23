@@ -1334,7 +1334,7 @@ is secured (Kerberos / simple / LDAP, TLS, HA, Ranger plugin), and runs checks f
 | [docs/ODP-Smoke-Test-Cases.md](docs/ODP-Smoke-Test-Cases.md) | Test-case catalog (standard suites + per-service cases) |
 | [docs/ODP-Smoke-Test-Config-Matrix.md](docs/ODP-Smoke-Test-Config-Matrix.md) | Kerberos / TLS / HA / LDAP combinations |
 
-Status: preflight (SSH/sudo, Ambari & Ranger login), discovery + security/HA profile, per-service health and runtime (JDK) checks are implemented.
+Status: implemented layers - 0 preflight (SSH/sudo, Ambari & Ranger login), 1 health & runtime (component state, CRITICAL alerts, JDK per JVM), 2 Ambari service checks for every installed service, 3 sample jobs (the `*-smoke.sh` scripts above, run only when their service is installed; setup/restart switches forced off). Jenkins switches: `RUN_SERVICE_CHECKS`, `RUN_SAMPLE_JOBS`.
 The existing scripts in this repo are untouched; the plan is to run them from the pipeline as test cases.
 
 ### How it runs

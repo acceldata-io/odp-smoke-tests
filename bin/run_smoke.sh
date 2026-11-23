@@ -15,10 +15,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IPS=""; IPS_FILE=""; KEY=""; SSH_USER="acceldata"; SSH_PORT="22"
 TIER="basic"; SERVICES=""; AMBARI_URL="${AMBARI_URL:-}"; RUN_ID=""; REPORT_DIR="$ROOT/reports"
+RUN_SC=1; RUN_JOBS=1
 PYTEST_ARGS=()
 
 usage() { sed -n '2,13p' "$0"; echo "Options: --ips a,b,c | --ips-file f  --key f  [--user u] [--port p] [--tier basic|medium]"
-          echo "         [--services HDFS,HIVE] [--ambari-url URL] [--run-id id] [--report-dir d] [-- extra pytest args]"; exit 2; }
+          echo "         [--services HDFS,HIVE] [--ambari-url URL] [--run-id id] [--report-dir d]"
+          echo "         [--no-service-checks] [--no-sample-jobs] [-- extra pytest args]"; exit 2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,6 +34,8 @@ while [ $# -gt 0 ]; do
     --ambari-url) AMBARI_URL="$2"; shift 2 ;;
     --run-id) RUN_ID="$2"; shift 2 ;;
     --report-dir) REPORT_DIR="$2"; shift 2 ;;
+    --no-service-checks) RUN_SC=0; shift ;;
+    --no-sample-jobs) RUN_JOBS=0; shift ;;
     --) shift; PYTEST_ARGS=("$@"); break ;;
     -h|--help) usage ;;
     *) echo "unknown option: $1"; usage ;;
@@ -51,7 +55,7 @@ REMOTE_DIR="/tmp/odp-smoke-$RUN_ID"
 SSH=(ssh -i "$KEY" -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
      -o LogLevel=ERROR -o ConnectTimeout=15 -o ServerAliveInterval=30 "$SSH_USER@$EXECUTOR")
 
-echo "==> run_id=$RUN_ID executor=$EXECUTOR nodes=$IPS tier=$TIER services=${SERVICES:-ALL}"
+echo "==> run_id=$RUN_ID executor=$EXECUTOR nodes=$IPS tier=$TIER services=${SERVICES:-ALL} service_checks=$RUN_SC sample_jobs=$RUN_JOBS"
 
 cleanup() { "${SSH[@]}" "sudo -n rm -rf '$REMOTE_DIR'" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -73,6 +77,8 @@ COPYFILE_DISABLE=1 tar ${TAR_OPTS[@]+"${TAR_OPTS[@]}"} -C "$ROOT" -cf - --exclud
   printf 'SMOKE_TIER=%s\n' "$TIER"
   printf 'SMOKE_SERVICES=%s\n' "$SERVICES"
   printf 'SMOKE_RUN_ID=%s\n' "$RUN_ID"
+  printf 'SMOKE_RUN_SERVICE_CHECKS=%s\n' "$RUN_SC"
+  printf 'SMOKE_RUN_SAMPLE_JOBS=%s\n' "$RUN_JOBS"
   printf 'AMBARI_URL=%s\n' "$AMBARI_URL"
   printf 'AMBARI_USER=%s\n' "${AMBARI_USER:-admin}"
   printf 'AMBARI_PASSWORD=%s\n' "${AMBARI_PASSWORD:-}"
@@ -89,7 +95,7 @@ rc=0
 
 echo "==> fetching reports into $REPORT_DIR"
 mkdir -p "$REPORT_DIR"
-rm -rf "$REPORT_DIR/allure-results" "$REPORT_DIR"/*.json "$REPORT_DIR"/*.xml "$REPORT_DIR"/*.log
+rm -rf "$REPORT_DIR/allure-results" "$REPORT_DIR/sample-jobs" "$REPORT_DIR"/*.json "$REPORT_DIR"/*.xml "$REPORT_DIR"/*.log
 "${SSH[@]}" "tar -C '$REMOTE_DIR/reports' -cf - ." | tar -xf - -C "$REPORT_DIR" || echo "WARN: could not fetch reports"
 
 echo "==> done (exit $rc)"

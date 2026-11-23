@@ -36,6 +36,7 @@ def discover(settings: Settings) -> Tuple[Optional[dict], Optional[Exception]]:
             "hosts": ambari.hosts(),
             "alerts": {"CRITICAL": ambari.alerts("CRITICAL"), "WARNING": ambari.alerts("WARNING")},
             "profile": build_profile(info, configs, names, components, host_components),
+            "_ambari": ambari,  # live client for later layers (not written to reports)
         }
         _cache = (data, None)
     except Exception as e:  # reported by the preflight tests

@@ -58,6 +58,17 @@ class Ambari:
             raise AmbariError(f"GET {path} -> HTTP {r.status_code}: {r.text[:300]}")
         return r.json()
 
+    def post(self, path: str, body: dict) -> dict:
+        try:
+            r = self.session.post(self.base + path, json=body, timeout=self.timeout)
+        except requests.RequestException as e:
+            raise AmbariError(f"cannot reach Ambari at {self.url}: {e}") from e
+        if r.status_code in (401, 403):
+            raise AmbariError(f"Ambari rejected the request (HTTP {r.status_code}): {r.text[:300]}")
+        if not r.ok:
+            raise AmbariError(f"POST {path} -> HTTP {r.status_code}: {r.text[:300]}")
+        return r.json() if r.text.strip() else {}
+
     @property
     def cluster(self) -> str:
         if self._cluster is None:

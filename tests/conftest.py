@@ -30,6 +30,33 @@ def discovery(settings):
     return data
 
 
+@pytest.fixture(scope="session")
+def selected(settings, discovery):
+    """Ambari services under test (SERVICES filter applied)."""
+    return selected_services(settings, discovery)
+
+
+LAYERS = [("dim_pre", "0. Preflight"), ("dim_hl", "1. Health & runtime"), ("dim_sc", "2. Ambari service checks"),
+          ("dim_fn", "3. Sample jobs")]
+
+
+@pytest.fixture(autouse=True)
+def _allure_grouping(request):
+    """Allure 'Suites' tab: layer -> service/host -> check."""
+    try:
+        import allure
+    except ImportError:
+        return
+    layer = next((name for marker, name in LAYERS if request.node.get_closest_marker(marker)), "Other")
+    params = request.node.callspec.params if hasattr(request.node, "callspec") else {}
+    job = params.get("job")
+    group = params.get("service") if isinstance(params.get("service"), str) else None
+    group = group or (job.row if job is not None and hasattr(job, "row") else None) or params.get("host_ip") or "cluster"
+    allure.dynamic.parent_suite(layer)
+    allure.dynamic.suite(str(group))
+    allure.dynamic.sub_suite(request.node.originalname or request.node.name)
+
+
 def pytest_generate_tests(metafunc):
     s = _settings()
     if "host_ip" in metafunc.fixturenames:
@@ -87,6 +114,8 @@ def pytest_runtest_makereport(item, call):
     raw = item.callspec.params if hasattr(item, "callspec") else {}
     # drop pytest's NOTSET placeholder (used when a parameter list is empty, e.g. Ambari unreachable)
     params = {k: v for k, v in raw.items() if isinstance(v, (str, int, float))}
+    if hasattr(raw.get("job"), "script"):
+        params["job"] = raw["job"].name
     entry = _results.setdefault(item.nodeid, {"name": item.originalname or item.name, "params": params,
                                               "outcome": None, "message": ""})
     if rep.when == "setup" and (rep.failed or rep.skipped):

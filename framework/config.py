@@ -43,6 +43,10 @@ class Settings:
     report_dir: Path
     run_id: str
     ca_bundle: str                # PEM bundle for HTTPS verification; empty = system CAs
+    run_service_checks: bool = True
+    run_sample_jobs: bool = True
+    service_check_timeout: int = 3600   # seconds from submission (checks queue in Ambari)
+    sample_job_timeout: int = 900       # seconds per sample-job script
 
     @property
     def tls_verify(self):
@@ -69,4 +73,8 @@ def load() -> Settings:
         report_dir=report_dir,
         run_id=env.get("SMOKE_RUN_ID", "local"),
         ca_bundle=env.get("SMOKE_CA_BUNDLE", ""),
+        run_service_checks=env.get("SMOKE_RUN_SERVICE_CHECKS", "1") != "0",
+        run_sample_jobs=env.get("SMOKE_RUN_SAMPLE_JOBS", "1") != "0",
+        service_check_timeout=int(env.get("SMOKE_SC_TIMEOUT", "3600") or 3600),
+        sample_job_timeout=int(env.get("SMOKE_JOB_TIMEOUT", "900") or 900),
     )

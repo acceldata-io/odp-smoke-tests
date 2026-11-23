@@ -31,7 +31,10 @@ class Collector:
         return list(checks), dict(sorted(rows.items()))
 
     def other_results(self):
-        return [r for r in self.results if not r["params"].get("service")]
+        return [r for r in self.results if not r["params"].get("service") and not r["params"].get("job")]
+
+    def job_results(self):
+        return [r for r in self.results if r["params"].get("job")]
 
     def counts(self):
         out = {k: 0 for k in SYMBOL}
@@ -55,6 +58,13 @@ class Collector:
                 vals = [SYMBOL.get(cells[ch]["outcome"], "-") if ch in cells else "-" for ch in checks]
                 lines.append(svc.ljust(w) + "  ".join(v.ljust(max(len(s), 5)) for v, s in zip(vals, short)))
             lines.append("")
+        jobs = self.job_results()
+        if jobs:
+            lines.append("SAMPLE JOBS")
+            for r in jobs:
+                why = f"  ({_first_lines(r['message'], 1, '')[:90]})" if r["outcome"] == "skipped" else ""
+                lines.append(f"  {SYMBOL[r['outcome']]:5} {r['params']['job']}{why}")
+            lines.append("")
         other = self.other_results()
         if other:
             lines.append("CLUSTER / HOST CHECKS")
@@ -65,7 +75,7 @@ class Collector:
         if probs:
             lines.append("PROBLEMS")
             for r in probs:
-                svc = r["params"].get("service") or _param_suffix(r).strip(" []") or "cluster"
+                svc = r["params"].get("service") or r["params"].get("job") or _param_suffix(r).strip(" []") or "cluster"
                 lines.append(f"  [{svc}] {r['check']}: {_first_lines(r['message'], 6, '      ')}")
         return "\n".join(lines) + "\n"
 
@@ -94,6 +104,15 @@ class Collector:
                     out.append(f"<td title='{e(r['message'][:300])}'>{label}</td>")
                 out.append("</tr>")
             out.append("</table>")
+        jobs = self.job_results()
+        if jobs:
+            out.append("<h2>Sample jobs</h2><table border='1' cellpadding='4' cellspacing='0'>"
+                       "<tr><th>Result</th><th>Job</th><th>Note</th></tr>")
+            for r in jobs:
+                note = _first_lines(r["message"], 1, "")[:200] if r["outcome"] != "passed" else ""
+                res = SYMBOL[r["outcome"]] if r["outcome"] not in ("failed", "error") else f"<b>{SYMBOL[r['outcome']]}</b>"
+                out.append(f"<tr><td>{res}</td><td>{e(r['params']['job'])}</td><td>{e(note)}</td></tr>")
+            out.append("</table>")
         other = self.other_results()
         if other:
             out.append("<h2>Cluster / host checks</h2><table border='1' cellpadding='4' cellspacing='0'>"
@@ -105,7 +124,7 @@ class Collector:
         if probs:
             out.append("<h2>Problems</h2>")
             for r in probs:
-                svc = r["params"].get("service") or _param_suffix(r).strip(" []") or "cluster"
+                svc = r["params"].get("service") or r["params"].get("job") or _param_suffix(r).strip(" []") or "cluster"
                 out.append(f"<h3>[{e(svc)}] {e(r['check'])}</h3><pre>{e(r['message'][:4000])}</pre>")
         skips = [r for r in self.results if r["outcome"] == "skipped"]
         if skips:
