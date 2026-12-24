@@ -13,6 +13,9 @@
 # Environment (optional):
 #   AMBARI_CONFIG_FILE, AMBARI_BASE_URL, AMBARI_USER, AMBARI_PASSWORD, CLUSTER_NAME
 #   NIFI_REGISTRY_ENV_FILE  default <script-dir>/configs/nifi-registry.env
+#   NIFI_REGISTRY_AMBARI_SERVICE  default NIFI_REGISTRY (NIFI_REGISTRY2 for NiFi 2 mpack)
+#   NIFI_REGISTRY_MASTER_COMPONENT default NIFI_REGISTRY_MASTER (NIFI_REGISTRY2_MASTER)
+#   NIFI_REGISTRY_DEFAULT_HTTP_PORT / NIFI_REGISTRY_DEFAULT_HTTPS_PORT  default 61080 / 61443
 #   NIFI_REGISTRY_URL       default from Ambari, e.g. http://<host>:61080
 #   NIFI_REGISTRY_SKIP_KINIT  default 1
 #   NIFI_REGISTRY_KEYTAB    default /etc/security/keytabs/nifi-registry.service.keytab
@@ -138,6 +141,26 @@ sys.exit(1)
 " "$prop"
 }
 
+discover_registry_hosts() {
+  local service="$1" primary="$2" alt hosts=""
+  hosts="$(ambari_component_hosts "$service" "$primary" 2>/dev/null || true)"
+  if [[ -n "$hosts" ]]; then
+    printf '%s' "$hosts"
+    return 0
+  fi
+  if [[ "$service" == "NIFI_REGISTRY2" ]]; then
+    for alt in NIFI_REGISTRY2 NIFI_REGISTRY2_MASTER; do
+      [[ "$alt" == "$primary" ]] && continue
+      hosts="$(ambari_component_hosts "$service" "$alt" 2>/dev/null || true)"
+      if [[ -n "$hosts" ]]; then
+        printf '%s' "$hosts"
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
 pass=0
 fail=0
 skip=0
@@ -180,6 +203,10 @@ _cfg_AMBARI_USER=""
 _cfg_AMBARI_PASSWORD=""
 
 load_env_file "$NIFI_REGISTRY_ENV_FILE" 'NIFI_REGISTRY_*|CURL_EXTRA_OPTS'
+NIFI_REGISTRY_AMBARI_SERVICE="${NIFI_REGISTRY_AMBARI_SERVICE:-NIFI_REGISTRY}"
+NIFI_REGISTRY_MASTER_COMPONENT="${NIFI_REGISTRY_MASTER_COMPONENT:-NIFI_REGISTRY_MASTER}"
+NIFI_REGISTRY_DEFAULT_HTTP_PORT="${NIFI_REGISTRY_DEFAULT_HTTP_PORT:-61080}"
+NIFI_REGISTRY_DEFAULT_HTTPS_PORT="${NIFI_REGISTRY_DEFAULT_HTTPS_PORT:-61443}"
 NIFI_REGISTRY_SKIP_KINIT="${NIFI_REGISTRY_SKIP_KINIT:-1}"
 NIFI_REGISTRY_SKIP_WRITE="${NIFI_REGISTRY_SKIP_WRITE:-0}"
 NIFI_REGISTRY_KEEP_DATA="${NIFI_REGISTRY_KEEP_DATA:-0}"
@@ -212,15 +239,15 @@ fi
 
 registry_hosts=""
 if [[ -z "${NIFI_REGISTRY_URL:-}" ]]; then
-  registry_hosts="$(ambari_component_hosts NIFI_REGISTRY NIFI_REGISTRY_MASTER 2>/dev/null || true)"
-  [[ -n "$registry_hosts" ]] || die "no NIFI_REGISTRY_MASTER host in Ambari; set NIFI_REGISTRY_URL"
+  registry_hosts="$(discover_registry_hosts "$NIFI_REGISTRY_AMBARI_SERVICE" "$NIFI_REGISTRY_MASTER_COMPONENT" 2>/dev/null || true)"
+  [[ -n "$registry_hosts" ]] || die "no ${NIFI_REGISTRY_MASTER_COMPONENT} host for ${NIFI_REGISTRY_AMBARI_SERVICE} in Ambari; set NIFI_REGISTRY_URL"
   registry_host="${registry_hosts%% *}"
-  ssl_enabled="$(ambari_service_prop NIFI_REGISTRY "nifi.registry.ssl.isenabled" 2>/dev/null || echo false)"
-  if [[ "${ssl_enabled,,}" == "true" ]]; then
-    registry_port="$(ambari_service_prop NIFI_REGISTRY "nifi.registry.port.ssl" 2>/dev/null || echo 61443)"
+  ssl_enabled="$(ambari_service_prop "$NIFI_REGISTRY_AMBARI_SERVICE" "nifi.registry.ssl.isenabled" 2>/dev/null || echo false)"
+  if [[ "$(printf '%s' "$ssl_enabled" | tr '[:upper:]' '[:lower:]')" == "true" ]]; then
+    registry_port="$(ambari_service_prop "$NIFI_REGISTRY_AMBARI_SERVICE" "nifi.registry.port.ssl" 2>/dev/null || echo "$NIFI_REGISTRY_DEFAULT_HTTPS_PORT")"
     NIFI_REGISTRY_URL="https://${registry_host}:${registry_port}"
   else
-    registry_port="$(ambari_service_prop NIFI_REGISTRY "nifi.registry.port" 2>/dev/null || echo 61080)"
+    registry_port="$(ambari_service_prop "$NIFI_REGISTRY_AMBARI_SERVICE" "nifi.registry.port" 2>/dev/null || echo "$NIFI_REGISTRY_DEFAULT_HTTP_PORT")"
     NIFI_REGISTRY_URL="http://${registry_host}:${registry_port}"
   fi
 fi
@@ -231,8 +258,9 @@ if [[ "$NIFI_REGISTRY_URL" == https://* ]]; then
   REGISTRY_CURL_AUTH="--negotiate -u :"
 fi
 
-echo "---- NiFi Registry sample smoke ----"
+echo "---- NiFi Registry sample smoke (${NIFI_REGISTRY_AMBARI_SERVICE}) ----"
 echo "    cluster:      ${cluster}"
+echo "    service:      ${NIFI_REGISTRY_AMBARI_SERVICE}/${NIFI_REGISTRY_MASTER_COMPONENT}"
 echo "    Registry URL: ${NIFI_REGISTRY_URL}"
 echo "    hosts:        ${registry_hosts:-<from NIFI_REGISTRY_URL>}"
 echo "    auth:         ${REGISTRY_CURL_AUTH:-anonymous (plain HTTP)}"
