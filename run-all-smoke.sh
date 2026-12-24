@@ -96,9 +96,12 @@ SMOKE_TESTS=(
   airflow-sample-smoke.sh
   nifi-sample-smoke.sh
   nifi-registry-sample-smoke.sh
+  nifi2-sample-smoke.sh
+  nifi-registry2-sample-smoke.sh
   jupyterhub-sample-smoke.sh
   httpfs-sample-smoke.sh
   trino-sample-smoke.sh
+  trino-gateway-sample-smoke.sh
   hue-sample-smoke.sh
   knox-sample-smoke.sh
   infra-solr-sample-smoke.sh

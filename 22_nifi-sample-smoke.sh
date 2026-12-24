@@ -16,6 +16,9 @@
 # Environment (optional):
 #   AMBARI_CONFIG_FILE, AMBARI_BASE_URL, AMBARI_USER, AMBARI_PASSWORD, CLUSTER_NAME
 #   NIFI_ENV_FILE / NIFI_CONFIG_FILE  default <script-dir>/configs/nifi.env
+#   NIFI_AMBARI_SERVICE   default NIFI (use NIFI2 for the NiFi 2 mpack)
+#   NIFI_MASTER_COMPONENT default NIFI_MASTER (NIFI2_MASTER for NiFi 2)
+#   NIFI_DEFAULT_HTTP_PORT / NIFI_DEFAULT_HTTPS_PORT  default 9090 / 9091
 #   NIFI_URL              default from Ambari, e.g. http://<nifi-host>:9090
 #   NIFI_SKIP_KINIT       default 1 - set 0 to kinit before the REST calls
 #   NIFI_KEYTAB           default /etc/security/keytabs/nifi.service.keytab
@@ -186,6 +189,10 @@ _cfg_AMBARI_USER=""
 _cfg_AMBARI_PASSWORD=""
 
 load_env_file "$NIFI_ENV_FILE" 'NIFI_*|CURL_EXTRA_OPTS'
+NIFI_AMBARI_SERVICE="${NIFI_AMBARI_SERVICE:-NIFI}"
+NIFI_MASTER_COMPONENT="${NIFI_MASTER_COMPONENT:-NIFI_MASTER}"
+NIFI_DEFAULT_HTTP_PORT="${NIFI_DEFAULT_HTTP_PORT:-9090}"
+NIFI_DEFAULT_HTTPS_PORT="${NIFI_DEFAULT_HTTPS_PORT:-9091}"
 NIFI_SKIP_KINIT="${NIFI_SKIP_KINIT:-1}"
 NIFI_SKIP_WRITE="${NIFI_SKIP_WRITE:-0}"
 NIFI_KEEP_FLOW="${NIFI_KEEP_FLOW:-0}"
@@ -218,15 +225,15 @@ fi
 
 nifi_hosts=""
 if [[ -z "${NIFI_URL:-}" ]]; then
-  nifi_hosts="$(ambari_component_hosts NIFI NIFI_MASTER 2>/dev/null || true)"
-  [[ -n "$nifi_hosts" ]] || die "no NIFI_MASTER host in Ambari; set NIFI_URL"
+  nifi_hosts="$(ambari_component_hosts "$NIFI_AMBARI_SERVICE" "$NIFI_MASTER_COMPONENT" 2>/dev/null || true)"
+  [[ -n "$nifi_hosts" ]] || die "no ${NIFI_MASTER_COMPONENT} host for ${NIFI_AMBARI_SERVICE} in Ambari; set NIFI_URL"
   nifi_host="${nifi_hosts%% *}"
-  ssl_enabled="$(ambari_service_prop NIFI "nifi.node.ssl.isenabled" 2>/dev/null || echo false)"
-  if [[ "${ssl_enabled,,}" == "true" ]]; then
-    nifi_port="$(ambari_service_prop NIFI "nifi.node.ssl.port" 2>/dev/null || echo 9091)"
+  ssl_enabled="$(ambari_service_prop "$NIFI_AMBARI_SERVICE" "nifi.node.ssl.isenabled" 2>/dev/null || echo false)"
+  if [[ "$(printf '%s' "$ssl_enabled" | tr '[:upper:]' '[:lower:]')" == "true" ]]; then
+    nifi_port="$(ambari_service_prop "$NIFI_AMBARI_SERVICE" "nifi.node.ssl.port" 2>/dev/null || echo "$NIFI_DEFAULT_HTTPS_PORT")"
     NIFI_URL="https://${nifi_host}:${nifi_port}"
   else
-    nifi_port="$(ambari_service_prop NIFI "nifi.node.port" 2>/dev/null || echo 9090)"
+    nifi_port="$(ambari_service_prop "$NIFI_AMBARI_SERVICE" "nifi.node.port" 2>/dev/null || echo "$NIFI_DEFAULT_HTTP_PORT")"
     NIFI_URL="http://${nifi_host}:${nifi_port}"
   fi
 fi
@@ -238,8 +245,9 @@ if [[ "$NIFI_URL" == https://* ]]; then
   NIFI_CURL_AUTH="--negotiate -u :"
 fi
 
-echo "---- NiFi sample smoke ----"
+echo "---- NiFi sample smoke (${NIFI_AMBARI_SERVICE}) ----"
 echo "    cluster:    ${cluster}"
+echo "    service:    ${NIFI_AMBARI_SERVICE}/${NIFI_MASTER_COMPONENT}"
 echo "    NiFi URL:   ${NIFI_URL}"
 echo "    hosts:      ${nifi_hosts:-<from NIFI_URL>}"
 echo "    auth:       ${NIFI_CURL_AUTH:-anonymous (plain HTTP)}"
