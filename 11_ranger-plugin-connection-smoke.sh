@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 #
-# Smoke: Ranger Admin "Test Connection" for every enabled Ranger service (plugin repo).
+# Smoke: Ranger Admin "Test Connection" for every supported ODP Ranger plugin.
 # Mirrors the Ranger UI Test Connection button via:
 #   POST /service/plugins/services/validateConfig
 #
 # Lists services from:
 #   GET /service/public/v2/api/service
+#
+# When Ambari is reachable, also inventories supported plugins:
+#   HDFS, YARN, Hive, HBase, Kafka, Kafka3, Kafka4, Knox, Atlas, Ozone,
+#   Ranger KMS, NiFi, NiFi2, NiFi Registry, NiFi Registry2, Solr, Kudu,
+#   Trino, Schema Registry, ClickHouse, MLflow, Polaris, Airflow, Impala, Storm.
+# Enabled plugin + missing repo = FAIL. Plugin disabled or service not installed = SKIP.
+# Extra Ranger repos (tag, HA HDFS repos, custom names) are still tested.
 #
 # Ranger base URL:
 #   Set RANGER_BASE_URL to skip Ambari discovery, or reuse configs/ambari.env discovery
@@ -29,6 +36,7 @@
 #   RANGER_RETRY_ON_TIMEOUT               default 1 - retry once after cooldown when
 #                                         failure looks like TimedCallable timeout
 #   RANGER_FAIL_ON_ERROR                  default 1 - exit 1 if any tested service FAILs
+#   RANGER_REQUIRE_ENABLED_PLUGINS        default 1 - FAIL when an Ambari-enabled plugin has no repo
 #   CURL_EXTRA_OPTS                       e.g. -k for self-signed TLS
 #
 # Note: Ranger Admin validates on a single timed-executor thread (~10s). A hung
@@ -42,7 +50,7 @@
 #
 # Usage:
 #   edit configs/ranger.env   # set RANGER_PASSWORD / URL
-#   ./ranger-plugin-connection-smoke.sh
+#   ./11_ranger-plugin-connection-smoke.sh
 #
 set -euo pipefail
 
@@ -88,6 +96,7 @@ load_ambari_env_file() {
       AMBARI_BASE_URL) _cfg_AMBARI_BASE_URL="$val" ;;
       AMBARI_USER) _cfg_AMBARI_USER="$val" ;;
       AMBARI_PASSWORD) _cfg_AMBARI_PASSWORD="$val" ;;
+      CLUSTER_NAME) _cfg_CLUSTER_NAME="$val" ;;
     esac
   done <"$f"
   return 0
@@ -146,22 +155,18 @@ fi
 _cfg_AMBARI_BASE_URL=""
 _cfg_AMBARI_USER=""
 _cfg_AMBARI_PASSWORD=""
+_cfg_CLUSTER_NAME=""
 
-if [[ -z "${RANGER_BASE_URL:-}" ]]; then
-  if [[ -n "${CLUSTER_NAME:-}" ]]; then
-    :
-  elif [[ -f "$AMBARI_CONFIG_FILE" ]]; then
-    load_ambari_env_file "$AMBARI_CONFIG_FILE" || die "failed to read $AMBARI_CONFIG_FILE"
-  elif [[ -n "${AMBARI_USER:-}" && -n "${AMBARI_PASSWORD:-}" ]]; then
-    :
-  else
-    die "Missing Ambari context. Create ${AMBARI_CONFIG_FILE}, or set CLUSTER_NAME / AMBARI_USER+AMBARI_PASSWORD, or set RANGER_BASE_URL."
-  fi
+if [[ -f "$AMBARI_CONFIG_FILE" ]]; then
+  load_ambari_env_file "$AMBARI_CONFIG_FILE" || die "failed to read $AMBARI_CONFIG_FILE"
+elif [[ -z "${RANGER_BASE_URL:-}" && -z "${CLUSTER_NAME:-}" && ( -z "${AMBARI_USER:-}" || -z "${AMBARI_PASSWORD:-}" ) ]]; then
+  die "Missing Ambari context. Create ${AMBARI_CONFIG_FILE}, or set CLUSTER_NAME / AMBARI_USER+AMBARI_PASSWORD, or set RANGER_BASE_URL."
 fi
 
 AMBARI_BASE_URL="${AMBARI_BASE_URL:-${_cfg_AMBARI_BASE_URL:-http://127.0.0.1:8080}}"
 AMBARI_USER="${AMBARI_USER:-${_cfg_AMBARI_USER:-}}"
 AMBARI_PASSWORD="${AMBARI_PASSWORD:-${_cfg_AMBARI_PASSWORD:-}}"
+CLUSTER_NAME="${CLUSTER_NAME:-${_cfg_CLUSTER_NAME:-}}"
 
 if [[ -z "${RANGER_BASE_URL:-}" ]]; then
   [[ -n "$AMBARI_USER" && -n "$AMBARI_PASSWORD" ]] || die "Ambari credentials required when RANGER_BASE_URL is unset."
@@ -170,10 +175,17 @@ fi
 [[ -n "${RANGER_PASSWORD:-}" ]] || die "Ranger password missing. Export RANGER_PASSWORD, set RANGER_PASSWORD_FILE, or edit ${RANGER_ENV_FILE}."
 
 cluster=""
-if [[ -z "${RANGER_BASE_URL:-}" ]]; then
-  if [[ -z "${CLUSTER_NAME:-}" ]]; then
-    clusters_url="${AMBARI_BASE_URL%/}/api/v1/clusters/"
-    json="$(ambari_curl "$clusters_url")" || die "failed to GET $clusters_url"
+if [[ -n "${CLUSTER_NAME:-}" ]]; then
+  cluster="$CLUSTER_NAME"
+elif [[ -n "${AMBARI_USER:-}" && -n "${AMBARI_PASSWORD:-}" ]]; then
+  clusters_url="${AMBARI_BASE_URL%/}/api/v1/clusters/"
+  json="$(ambari_curl "$clusters_url")" || {
+    if [[ -z "${RANGER_BASE_URL:-}" ]]; then
+      die "failed to GET $clusters_url"
+    fi
+    json=""
+  }
+  if [[ -n "$json" ]]; then
     cluster="$(
       printf '%s\n' "$json" | python3 -c "
 import json, sys
@@ -186,10 +198,15 @@ if not name:
     sys.exit('could not parse cluster_name from Ambari response')
 print(name)
 "
-    )" || die "could not parse cluster name from Ambari JSON"
-  else
-    cluster="$CLUSTER_NAME"
+    )" || {
+      if [[ -z "${RANGER_BASE_URL:-}" ]]; then
+        die "could not parse cluster name from Ambari JSON"
+      fi
+      cluster=""
+    }
   fi
+elif [[ -z "${RANGER_BASE_URL:-}" ]]; then
+  die "Ambari credentials required when RANGER_BASE_URL is unset."
 fi
 
 discover_ranger_base_url() {
@@ -280,10 +297,13 @@ export RANGER_RETRY_ON_TIMEOUT="${RANGER_RETRY_ON_TIMEOUT:-1}"
 export RANGER_SERVICE_TYPES="${RANGER_SERVICE_TYPES:-}"
 export RANGER_SKIP_TYPES="${RANGER_SKIP_TYPES:-}"
 export RANGER_SKIP_SERVICES="${RANGER_SKIP_SERVICES:-}"
+export RANGER_REQUIRE_ENABLED_PLUGINS="${RANGER_REQUIRE_ENABLED_PLUGINS:-1}"
 export CURL_EXTRA_OPTS="${CURL_EXTRA_OPTS:-}"
+export AMBARI_BASE_URL AMBARI_USER AMBARI_PASSWORD
+export CLUSTER_NAME="$cluster"
 
-python3 - "$ranger_base" <<'PY'
-import json, os, shlex, subprocess, sys, time, base64
+PYTHONUNBUFFERED=1 python3 - "$ranger_base" <<'PY'
+import json, os, shlex, subprocess, sys, time, base64, urllib.parse
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
@@ -314,8 +334,207 @@ def split_csv(name):
 include_types = {t.lower() for t in split_csv("RANGER_SERVICE_TYPES")}
 skip_types = {t.lower() for t in split_csv("RANGER_SKIP_TYPES")}
 skip_services = split_csv("RANGER_SKIP_SERVICES")
+require_enabled_plugins = os.environ.get("RANGER_REQUIRE_ENABLED_PLUGINS", "1") == "1"
+ambari_base = (os.environ.get("AMBARI_BASE_URL") or "").rstrip("/")
+ambari_user = os.environ.get("AMBARI_USER") or ""
+ambari_password = os.environ.get("AMBARI_PASSWORD") or ""
+cluster_name = os.environ.get("CLUSTER_NAME") or ""
 
 auth = "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode()).decode()
+
+# Supported ODP Ranger plugins. suffix is the Ambari default repo name after "<cluster>_".
+SUPPORTED_PLUGINS = (
+    {"id": "hdfs", "services": ("HDFS",), "type": "hdfs", "suffix": "hadoop",
+     "enable": (("ranger-hdfs-plugin-properties", "ranger-hdfs-plugin-enabled"),
+                ("ranger-env", "ranger-hdfs-plugin-enabled")),
+     "security": ("ranger-hdfs-security", "ranger.plugin.hdfs.service.name")},
+    {"id": "yarn", "services": ("YARN",), "type": "yarn", "suffix": "yarn",
+     "enable": (("ranger-yarn-plugin-properties", "ranger-yarn-plugin-enabled"),
+                ("ranger-env", "ranger-yarn-plugin-enabled")),
+     "security": ("ranger-yarn-security", "ranger.plugin.yarn.service.name")},
+    {"id": "hive", "services": ("HIVE",), "type": "hive", "suffix": "hive",
+     "enable": (("ranger-hive-plugin-properties", "ranger-hive-plugin-enabled"),
+                ("ranger-env", "ranger-hive-plugin-enabled")),
+     "security": ("ranger-hive-security", "ranger.plugin.hive.service.name")},
+    {"id": "hbase", "services": ("HBASE",), "type": "hbase", "suffix": "hbase",
+     "enable": (("ranger-hbase-plugin-properties", "ranger-hbase-plugin-enabled"),
+                ("ranger-env", "ranger-hbase-plugin-enabled")),
+     "security": ("ranger-hbase-security", "ranger.plugin.hbase.service.name")},
+    {"id": "kafka", "services": ("KAFKA",), "type": "kafka", "suffix": "kafka",
+     "enable": (("ranger-kafka-plugin-properties", "ranger-kafka-plugin-enabled"),
+                ("ranger-env", "ranger-kafka-plugin-enabled")),
+     "security": ("ranger-kafka-security", "ranger.plugin.kafka.service.name")},
+    {"id": "kafka3", "services": ("KAFKA3",), "type": "kafka", "suffix": "kafka3",
+     "enable": (("ranger-kafka3-plugin-properties", "ranger-kafka-plugin-enabled"),),
+     "security": ("ranger-kafka3-security", "ranger.plugin.kafka.service.name")},
+    {"id": "kafka4", "services": ("KAFKA4",), "type": "kafka", "suffix": "kafka4",
+     "enable": (("ranger-kafka4-plugin-properties", "ranger-kafka-plugin-enabled"),),
+     "security": ("ranger-kafka4-security", "ranger.plugin.kafka.service.name")},
+    {"id": "knox", "services": ("KNOX",), "type": "knox", "suffix": "knox",
+     "enable": (("ranger-knox-plugin-properties", "ranger-knox-plugin-enabled"),
+                ("ranger-env", "ranger-knox-plugin-enabled")),
+     "security": ("ranger-knox-security", "ranger.plugin.knox.service.name")},
+    {"id": "atlas", "services": ("ATLAS",), "type": "atlas", "suffix": "atlas",
+     "enable": (("ranger-atlas-plugin-properties", "ranger-atlas-plugin-enabled"),
+                ("ranger-env", "ranger-atlas-plugin-enabled")),
+     "security": ("ranger-atlas-security", "ranger.plugin.atlas.service.name")},
+    {"id": "ozone", "services": ("OZONE",), "type": "ozone", "suffix": "ozone",
+     "enable": (("ranger-ozone-plugin-properties", "ranger-ozone-plugin-enabled"),
+                ("ranger-env", "ranger-ozone-plugin-enabled")),
+     "security": ("ranger-ozone-security", "ranger.plugin.ozone.service.name")},
+    {"id": "kms", "services": ("RANGER_KMS",), "type": "kms", "suffix": "kms",
+     "enable": None,
+     "security": ("ranger-kms-security", "ranger.plugin.kms.service.name")},
+    {"id": "nifi", "services": ("NIFI",), "type": "nifi", "suffix": "nifi",
+     "enable": (("ranger-nifi-plugin-properties", "ranger-nifi-plugin-enabled"),
+                ("ranger-env", "ranger-nifi-plugin-enabled")),
+     "security": ("ranger-nifi-security", "ranger.plugin.nifi.service.name")},
+    {"id": "nifi2", "services": ("NIFI2",), "type": "nifi", "suffix": "nifi2",
+     "enable": (("ranger-nifi2-plugin-properties", "ranger-nifi-plugin-enabled"),),
+     "security": ("ranger-nifi2-security", "ranger.plugin.nifi.service.name")},
+    {"id": "nifi-registry", "services": ("NIFI_REGISTRY",), "type": "nifi-registry", "suffix": "nifi_registry",
+     "enable": (("ranger-nifi-registry-plugin-properties", "ranger-nifi-registry-plugin-enabled"),),
+     "security": ("ranger-nifi-registry-security", "ranger.plugin.nifi-registry.service.name")},
+    {"id": "nifi-registry2", "services": ("NIFI_REGISTRY2",), "type": "nifi-registry", "suffix": "nifi_registry2",
+     "enable": (("ranger-nifi-registry2-plugin-properties", "ranger-nifi-registry-plugin-enabled"),),
+     "security": ("ranger-nifi-registry2-security", "ranger.plugin.nifi-registry.service.name")},
+    {"id": "solr", "services": ("SOLR",), "type": "solr", "suffix": "solr",
+     "enable": (("ranger-solr-plugin-properties", "ranger-solr-plugin-enabled"),),
+     "security": ("ranger-solr-security", "ranger.plugin.solr.service.name")},
+    {"id": "kudu", "services": ("KUDU",), "type": "kudu", "suffix": "kudu",
+     "enable": (("kudu-master-env", "enable_ranger"),),
+     "security": ("ranger-kudu-security", "ranger.plugin.kudu.service.name")},
+    {"id": "trino", "services": ("TRINO",), "type": "trino", "suffix": "trino",
+     "enable": (("trino-env", "enable_ranger"),),
+     "security": ("ranger-trino-security", "ranger.plugin.trino.service.name")},
+    {"id": "schema-registry", "services": ("REGISTRY",), "type": "schema-registry", "suffix": "registry",
+     "enable": (("registry-env", "enable_ranger"),),
+     "security": ("ranger-schema-registry-security", "ranger.plugin.schema-registry.service.name")},
+    {"id": "clickhouse", "services": ("CLICKHOUSE",), "type": "clickhouse", "suffix": "clickhouse",
+     "enable": (("ranger-clickhouse-plugin-properties", "ranger-clickhouse-plugin-enabled"),),
+     "security": ("ranger-clickhouse-security", "ranger.plugin.clickhouse.service.name")},
+    {"id": "mlflow", "services": ("MLFLOW",), "type": "mlflow", "suffix": "mlflow",
+     "enable": (("ranger-mlflow-plugin-properties", "ranger-mlflow-plugin-enabled"),
+                ("ranger-env", "ranger-mlflow-plugin-enabled")),
+     "security": ("ranger-mlflow-security", "ranger.plugin.mlflow.service.name")},
+    {"id": "polaris", "services": ("POLARIS",), "type": "polaris", "suffix": "polaris",
+     "enable": (("ranger-polaris-plugin-properties", "ranger_enabled"),
+                ("ranger-polaris-plugin-properties", "ranger-polaris-plugin-enabled"),
+                ("ranger-env", "ranger-polaris-plugin-enabled")),
+     "security": ("ranger-polaris-security", "ranger.plugin.polaris.service.name")},
+    {"id": "airflow", "services": ("AIRFLOW", "AIRFLOW3"), "type": "airflow", "suffix": "airflow",
+     "enable": (("ranger-airflow-plugin-properties", "ranger-airflow-plugin-enabled"),
+                ("ranger-env", "ranger-airflow-plugin-enabled")),
+     "security": ("ranger-airflow-security", "ranger.plugin.airflow.service.name")},
+    {"id": "impala", "services": ("IMPALA",), "type": "hive", "suffix": "hive",
+     "enable": (("impala-env", "enable_ranger"),),
+     "security": ("ranger-hive-security", "ranger.plugin.hive.service.name"),
+     "shared_repo": True},
+    {"id": "storm", "services": ("STORM",), "type": "storm", "suffix": "storm",
+     "enable": (("ranger-env", "ranger-storm-plugin-enabled"),),
+     "security": ("ranger-storm-security", "ranger.plugin.storm.service.name")},
+)
+
+def truthy(val):
+    return str(val or "").strip().lower() in ("1", "true", "yes", "y", "on")
+
+def ambari_json(path):
+    url = ambari_base + path
+    cmd = ["curl", "-sS", "-f", "-u", "%s:%s" % (ambari_user, ambari_password),
+           "-H", "X-Requested-By: ambari"]
+    cmd += curl_extra
+    cmd.append(url)
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or b"ambari curl failed").decode("utf-8", "replace"))
+    return json.loads(r.stdout.decode("utf-8", "replace"))
+
+def load_plugin_inventory():
+    if not (ambari_base and ambari_user and ambari_password and cluster_name):
+        return None
+    qc = urllib.parse.quote(cluster_name, safe="")
+    services_json = ambari_json("/api/v1/clusters/%s/services?fields=ServiceInfo/service_name" % qc)
+    installed = set()
+    for item in services_json.get("items") or []:
+        name = ((item.get("ServiceInfo") or {}).get("service_name") or "").strip()
+        if name:
+            installed.add(name)
+    desired = ambari_json("/api/v1/clusters/%s?fields=Clusters/desired_configs" % qc)
+    tags = ((desired.get("Clusters") or {}).get("desired_configs") or {})
+    cache = {}
+
+    def props(cfg_type):
+        if cfg_type in cache:
+            return cache[cfg_type]
+        tag = ((tags.get(cfg_type) or {}).get("tag") or "").strip()
+        if not tag:
+            cache[cfg_type] = {}
+            return cache[cfg_type]
+        u = "/api/v1/clusters/%s/configurations?type=%s&tag=%s" % (
+            qc, urllib.parse.quote(cfg_type, safe=""), urllib.parse.quote(tag, safe=""))
+        items = ambari_json(u).get("items") or []
+        cache[cfg_type] = (items[0].get("properties") if items else {}) or {}
+        return cache[cfg_type]
+
+    inventory = []
+    for plugin in SUPPORTED_PLUGINS:
+        present = [svc for svc in plugin["services"] if svc in installed]
+        expected = "%s_%s" % (cluster_name, plugin["suffix"])
+        sec = plugin.get("security")
+        if sec:
+            raw = (props(sec[0]).get(sec[1]) or "").strip()
+            if raw and "{{" not in raw:
+                expected = raw.replace("{{cluster_name}}", cluster_name)
+            elif plugin["id"] == "solr":
+                expected = "%s_solr" % cluster_name
+        enabled = False
+        enable_src = "installed"
+        if not present:
+            state = "not-installed"
+        elif plugin.get("enable") is None:
+            enabled = True
+            state = "enabled"
+        else:
+            state = "disabled"
+            found_flag = False
+            for cfg_type, key in plugin["enable"]:
+                val = props(cfg_type).get(key)
+                if val is None or str(val).strip() == "":
+                    continue
+                found_flag = True
+                enable_src = "%s/%s=%s" % (cfg_type, key, val)
+                enabled = truthy(val)
+                state = "enabled" if enabled else "disabled"
+                break
+            if not found_flag:
+                enable_src = "plugin enable flag not configured"
+        inventory.append({
+            "id": plugin["id"],
+            "type": plugin["type"],
+            "services": present,
+            "expected": expected,
+            "enabled": enabled,
+            "state": state,
+            "enable_src": enable_src,
+            "shared_repo": bool(plugin.get("shared_repo")),
+        })
+    return inventory
+
+def find_repo(svcs, expected, typ, cluster):
+    by_name = {(s.get("name") or ""): s for s in svcs}
+    if expected in by_name:
+        return by_name[expected]
+    if typ == "hdfs":
+        prefix = "%s_hadoop" % cluster
+        for svc in svcs:
+            name = svc.get("name") or ""
+            if (svc.get("type") or "").lower() == "hdfs" and (name == prefix or name.startswith(prefix + "_")):
+                return svc
+    type_matches = [s for s in svcs if (s.get("type") or "").lower() == typ]
+    plugin_ids_for_type = [p["id"] for p in SUPPORTED_PLUGINS if p["type"] == typ]
+    if len(plugin_ids_for_type) == 1 and len(type_matches) == 1:
+        return type_matches[0]
+    return None
 
 def http_json(method, path, data=None):
     headers = {
@@ -414,6 +633,51 @@ if code != 200 or not isinstance(svcs, list):
 print("Found %d Ranger service(s)" % len(svcs))
 print("    Timeout cooldown: %ss  retry_on_timeout: %s" % (cooldown, int(retry_on_timeout)))
 
+coverage_rows = []
+inventory = None
+try:
+    inventory = load_plugin_inventory()
+except Exception as e:
+    print("[WARN] Ambari plugin inventory failed: %s" % e)
+    inventory = None
+
+if inventory is None:
+    print("    Ambari plugin inventory: unavailable; testing existing Ranger services only")
+else:
+    print("---- supported plugin inventory ----")
+    for item in inventory:
+        if include_types and item["type"] not in include_types:
+            continue
+        if item["type"] in skip_types:
+            coverage_rows.append((item["expected"], item["type"], "SKIP",
+                                  "%s skipped by RANGER_SKIP_TYPES" % item["id"]))
+            continue
+        if item["state"] == "not-installed":
+            coverage_rows.append((item["id"], item["type"], "SKIP",
+                                  "Ambari service not installed"))
+            print("    SKIP %-16s type=%s service not installed" % (item["id"], item["type"]))
+            continue
+        if not item["enabled"]:
+            coverage_rows.append((item["id"], item["type"], "SKIP",
+                                  "plugin disabled (%s)" % item["enable_src"]))
+            print("    SKIP %-16s type=%s plugin disabled (%s)" % (item["id"], item["type"], item["enable_src"]))
+            continue
+        repo = find_repo(svcs, item["expected"], item["type"], cluster_name)
+        if repo is None:
+            msg = "enabled plugin %s has no Ranger repo (expected %s)" % (item["id"], item["expected"])
+            state = "FAIL" if require_enabled_plugins else "SKIP"
+            coverage_rows.append((item["expected"], item["type"], state, msg))
+            print("    %s %-16s type=%s missing repo expected=%s" % (state, item["id"], item["type"], item["expected"]))
+        elif (not bool(repo.get("isEnabled"))) and (not include_disabled):
+            repo_name = repo.get("name") or item["expected"]
+            msg = "enabled plugin %s repo %s is disabled in Ranger" % (item["id"], repo_name)
+            state = "FAIL" if require_enabled_plugins else "SKIP"
+            coverage_rows.append((repo_name, item["type"], state, msg))
+            print("    %s %-16s type=%s repo=%s disabled in Ranger" % (state, item["id"], item["type"], repo_name))
+        else:
+            repo_name = repo.get("name") or item["expected"]
+            print("    READY %-15s type=%s repo=%s" % (item["id"], item["type"], repo_name))
+
 # Filter + put slow/hang-prone types last so they cannot poison earlier tests.
 candidates = []
 for svc in svcs:
@@ -470,6 +734,9 @@ if pending_retry:
         results.append((name, typ, state, one_line))
         if (not ok) and looks_like_executor_timeout(dt, msg, status_code):
             time.sleep(cooldown)
+
+for row in coverage_rows:
+    results.append(row)
 
 print("==== SUMMARY ====")
 width_name = max([len(r[0]) for r in results] + [4])
